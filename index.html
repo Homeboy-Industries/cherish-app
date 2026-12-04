@@ -104,7 +104,7 @@
 <body>
 <div class="stage">
   <div class="phone" id="app">
-    <div class="proto-banner">Prototype · sample content · no real payments</div>
+    <div class="proto-banner" id="protoBanner">Prototype · sample content · no real payments</div>
     <header class="top">
       <div class="brand">Homeboy <span>Cherish</span></div>
       <button class="icon-btn" aria-label="Cart" onclick="openCart()">
@@ -120,8 +120,16 @@
 </div>
 
 <script>
-/* ---------- Sample data (replace with real, approved content) ---------- */
-const STORIES = [
+/* ---------- Content source: Sanity CMS ----------
+   Staff edit stories, events, Daily Thought and the Home banner in Sanity Studio.
+   Set projectId (from sanity.io/manage) to load published content from Sanity.
+   Leave it empty to use the sample data below. The project ID is not a secret,
+   and no token is needed because the app only reads published content.
+   For testing, add ?sanity=<projectId> to the page URL to override this setting. */
+const CMS = { projectId: "bq10xl34", dataset: "production", apiVersion: "2025-02-19" };
+
+/* ---------- Sample data (used when Sanity isn't connected) ---------- */
+let STORIES = [
   {id:"s1", title:"A fresh start in the bakery", tag:"Bakery", mins:3, hue:["#C4532F","#E39B5A"],
    body:["This is placeholder text for a participant story. Real stories should only be published with the person's written consent and in the words they choose.",
          "Use this space to describe the journey: arriving at Homeboy, the first job assignment, the people who showed up along the way, and what has changed since.",
@@ -136,7 +144,7 @@ const STORIES = [
    body:["Placeholder supporter spotlight. Use a real supporter's quote only with their permission.",
          "Show how steady monthly gifts help plan programs year-round."]}
 ];
-const EVENTS = [
+let EVENTS = [
   {id:"e1", m:"Dec", d:"6",  title:"Holiday Open House", where:"Homeboy HQ, Los Angeles", time:"10 AM – 2 PM", kind:"Community"},
   {id:"e2", m:"Dec", d:"13", title:"Volunteer Day: Holiday Gift Packing", where:"Homeboy HQ", time:"9 AM – 12 PM", kind:"Volunteer"},
   {id:"e3", m:"Jan", d:"10", title:"Campus Tour for Supporters", where:"Homeboy HQ", time:"11 AM – 12 PM", kind:"Tour"},
@@ -152,6 +160,78 @@ const PRODUCTS = [
 const IMPACT = { 25:"could help cover a day of job training (sample — replace with approved impact figures)",
   50:"could help with a tattoo removal session (sample)", 100:"could support a week of case management (sample)",
   250:"could help fund a month of classes (sample)", 500:"could support a month of paid job training (sample)" };
+let BANNER = null, THOUGHT = null, CONTENT_SOURCE = "sample";
+
+/* ---------- Load published content from Sanity ---------- */
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const safeUrl = u => /^https:\/\/[^\s"'<>]+$/.test(u || "") ? u : "";
+const HUES = {terra:["#C4532F","#E39B5A"], sage:["#4F7A63","#8DB39A"], gold:["#D99A2B","#EFC77A"], plum:["#6B4E8A","#A58BC2"]};
+const TZ = "America/Los_Angeles";
+const todayLA = () => new Intl.DateTimeFormat("en-CA",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+
+function cmsProjectId(){
+  const fromUrl = new URLSearchParams(location.search).get("sanity");
+  const id = (fromUrl || CMS.projectId || "").trim();
+  return /^[a-z0-9]{1,32}$/.test(id) ? id : "";
+}
+// Portable Text (Sanity rich text) → paragraphs of safe HTML with bold/italic only.
+function blocksToParas(blocks){
+  return (blocks||[]).filter(b=>b._type==="block").map(b=>(b.children||[]).map(c=>{
+    let t = esc(c.text);
+    if((c.marks||[]).includes("em")) t = `<em>${t}</em>`;
+    if((c.marks||[]).includes("strong")) t = `<strong>${t}</strong>`;
+    return t;
+  }).join("")).filter(Boolean);
+}
+function mapStory(d){
+  return { id:d._id, title:esc(d.title), tag:esc(d.category), mins:d.readMinutes||3, hue:HUES[d.color]||HUES.terra,
+    image:safeUrl(d.image), alt:esc(d.alt), body:blocksToParas(d.body), sample:d.isSample!==false, featured:!!d.featured };
+}
+function mapEvent(d){
+  const s = new Date(d.start), e = d.end ? new Date(d.end) : null;
+  const part = (dt,o)=>new Intl.DateTimeFormat("en-US",{timeZone:TZ,...o}).format(dt);
+  const t = dt=>part(dt,{hour:"numeric",minute:"2-digit"}).replace(":00","");
+  return { id:d._id, m:part(s,{month:"short"}), d:part(s,{day:"numeric"}), title:esc(d.title),
+    where:esc(d.location), time: e ? `${t(s)} – ${t(e)}` : t(s), kind:esc(d.kind||"Community"),
+    desc:esc(d.description), signup:safeUrl(d.signupUrl), sample:d.isSample!==false };
+}
+function youTubeId(url){
+  const m = (url||"").match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : "";
+}
+const CMS_QUERY = `{
+  "stories": *[_type=="story" && defined(title)] | order(coalesce(featured, false) desc, publishedAt desc)[0...50]{
+    _id, title, category, readMinutes, color, featured, isSample, body,
+    "image": coverImage.asset->url, "alt": coverImage.alt },
+  "events": *[_type=="event" && defined(start) && coalesce(end, start) > now()] | order(start asc)[0...50]{
+    _id, title, kind, start, end, location, description, signupUrl, isSample },
+  "thought": *[_type=="dailyThought" && date <= $today] | order(date desc)[0]{ date, title, videoUrl, quote, attribution },
+  "banner": *[_type=="announcement" && startDate <= $today && (!defined(endDate) || endDate >= $today)]
+    | order(startDate desc)[0]{ headline, message, linkLabel, linkTo, url, tone }
+}`;
+async function loadCMS(){
+  const pid = cmsProjectId();
+  if(!pid) return;
+  const url = `https://${pid}.apicdn.sanity.io/v${CMS.apiVersion}/data/query/${encodeURIComponent(CMS.dataset)}`
+    + `?query=${encodeURIComponent(CMS_QUERY)}&${encodeURIComponent("$today")}=${encodeURIComponent(JSON.stringify(todayLA()))}`;
+  const ctrl = new AbortController(); const timer = setTimeout(()=>ctrl.abort(), 6000);
+  try{
+    const res = await fetch(url, {signal:ctrl.signal});
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const {result} = await res.json();
+    STORIES = (result.stories||[]).map(mapStory);
+    EVENTS  = (result.events||[]).map(mapEvent);
+    THOUGHT = result.thought || null;
+    const b = result.banner;
+    BANNER = b && b.headline ? { headline:esc(b.headline), message:esc(b.message), label:esc(b.linkLabel),
+      to: b.linkTo==="url" ? safeUrl(b.url) : (SCREENS[b.linkTo] ? b.linkTo : ""), external: b.linkTo==="url",
+      tone: HUES[b.tone] ? b.tone : "gold" } : null;
+    CONTENT_SOURCE = "cms";
+  }catch(err){
+    console.warn("Cherish: couldn't load content from Sanity, showing sample content instead.", err);
+    CONTENT_SOURCE = "cms-error";
+  }finally{ clearTimeout(timer); }
+}
 
 /* ---------- State (kept in memory; localStorage used only as a convenience) ---------- */
 const store = {
@@ -185,6 +265,8 @@ function thumb(s,h=150){
   return `<div class="story-thumb" style="height:${h}px">
     <svg viewBox="0 0 300 150" preserveAspectRatio="none"><defs><linearGradient id="g${s.id}${h}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${s.hue[0]}"/><stop offset="1" stop-color="${s.hue[1]}"/></linearGradient></defs>
     <rect width="300" height="150" fill="url(#g${s.id}${h})"/><circle cx="250" cy="30" r="60" fill="rgba(255,255,255,.12)"/><circle cx="40" cy="140" r="45" fill="rgba(0,0,0,.08)"/></svg>
+    ${s.image?`<img src="${s.image}?w=800&h=${h*2}&fit=crop&auto=format" alt="${s.alt}" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+    <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 40%,rgba(0,0,0,.55) 100%)"></div>`:""}
     <div class="t">${s.title}</div></div>`;
 }
 const cartCount = ()=>Object.values(state.cart).reduce((a,b)=>a+b,0);
@@ -200,9 +282,23 @@ function renderTabs(){
 }
 
 /* ---------- Screens ---------- */
+function bannerCard(){
+  if(!BANNER) return "";
+  const soft = {gold:"var(--gold-soft)", sage:"var(--sage-soft)", terra:"var(--terra-soft)"}[BANNER.tone];
+  const ink = {gold:"#8A5A0B", sage:"var(--sage)", terra:"var(--terra)"}[BANNER.tone];
+  const btn = !BANNER.label || !BANNER.to ? "" : BANNER.external
+    ? `<a class="link" style="color:${ink};text-decoration:none" href="${BANNER.to}" target="_blank" rel="noopener">${BANNER.label} →</a>`
+    : `<button class="link" style="color:${ink}" onclick="go('${BANNER.to}')">${BANNER.label} →</button>`;
+  return `<div class="card" style="background:${soft};border:0;margin:8px 0 4px">
+    <div style="font-weight:700;color:${ink}">${BANNER.headline}</div>
+    ${BANNER.message?`<div class="small" style="margin-top:4px">${BANNER.message}</div>`:""}
+    ${btn?`<div style="margin-top:8px">${btn}</div>`:""}</div>`;
+}
+const emptyNote = msg => `<div class="note">${msg}</div>`;
+
 function Home(){
-  const next = EVENTS[0], s = STORIES[0];
-  return `
+  const next = EVENTS[0], s = STORIES.find(x=>x.featured) || STORIES[0];
+  return `${bannerCard()}
   <h1>Welcome back, friend.</h1>
   <p class="muted" style="margin:0 0 16px">Thank you for standing with the Homeboy community.</p>
   <div class="card hero">
@@ -217,11 +313,11 @@ function Home(){
     <button onclick="go('shop')"><span class="qi" style="background:var(--gold-soft);color:#A8700F">${svg(I.shop)}</span>Shop</button>
     <button onclick="go('stories')"><span class="qi" style="background:#E6E1EE;color:#6B4E8A">${svg(I.stories)}</span>Stories</button>
   </div>
-  <div class="row between"><h2>Featured story</h2><button class="link" onclick="go('stories')">See all</button></div>
+  ${s?`<div class="row between"><h2>Featured story</h2><button class="link" onclick="go('stories')">See all</button></div>
   <button style="display:block;width:100%;text-align:left" onclick="openStory('${s.id}')">${thumb(s,170)}
-    <div class="small muted" style="margin-top:8px">${s.tag} · ${s.mins} min read</div></button>
+    <div class="small muted" style="margin-top:8px">${s.tag} · ${s.mins} min read</div></button>`:""}
   <div class="row between"><h2>Coming up</h2><button class="link" onclick="go('events')">All events</button></div>
-  ${eventRow(next)}
+  ${next?eventRow(next):emptyNote("No upcoming events right now. Check back soon.")}
   <h2>Add to your home screen</h2>
   <div class="note">On iPhone, open this page in Safari, tap the Share button, then <b>Add to Home Screen</b>. It will open full-screen like an app.</div>`;
 }
@@ -255,25 +351,29 @@ function Give(){
 function Stories(){
   if(state.story){
     const s = STORIES.find(x=>x.id===state.story);
+    if(!s){ state.story=null; return Stories(); }
     return `<button class="back" onclick="state.story=null;render()">${svg(I.back,18,2.5)} Stories</button>
       ${thumb(s,200)}
-      <div class="row" style="margin:12px 0 4px;gap:8px"><span class="sample-tag">Sample story</span><span class="small muted">${s.tag} · ${s.mins} min read</span></div>
+      <div class="row" style="margin:12px 0 4px;gap:8px">${s.sample!==false?'<span class="sample-tag">Sample story</span>':""}<span class="small muted">${s.tag} · ${s.mins} min read</span></div>
       ${s.body.map(p=>`<p>${p}</p>`).join("")}
       <div class="divider"></div>
       <button class="btn" onclick="go('give')">Support stories like this</button>`;
   }
   return `<h1>Stories</h1>
     <p class="muted" style="margin:0 0 16px">Hope, kinship and second chances, shared with consent.</p>
-    <div class="list">${STORIES.map(s=>`<button style="text-align:left" onclick="openStory('${s.id}')">${thumb(s,130)}
-      <div class="small muted" style="margin-top:6px">${s.tag} · ${s.mins} min read</div></button>`).join("")}</div>`;
+    <div class="list">${STORIES.length ? STORIES.map(s=>`<button style="text-align:left" onclick="openStory('${s.id}')">${thumb(s,130)}
+      <div class="small muted" style="margin-top:6px">${s.tag} · ${s.mins} min read</div></button>`).join("") : emptyNote("New stories are on the way.")}</div>`;
 }
 
 function eventRow(e){
   const going = state.rsvps.includes(e.id);
   return `<div class="card event"><div class="date"><span class="m">${e.m}</span><span class="d">${e.d}</span></div>
     <div style="flex:1;min-width:0"><div style="font-weight:700">${e.title}</div>
-    <div class="small muted">${e.time} · ${e.where}</div></div>
-    <button class="pill ${going?"on":""}" onclick="toggleRsvp('${e.id}')">${going?"Going ✓":"RSVP"}</button></div>`;
+    <div class="small muted">${e.time} · ${e.where}</div>
+    ${e.desc?`<div class="small" style="margin-top:4px">${e.desc}</div>`:""}</div>
+    ${e.signup
+      ? `<a class="pill" style="text-decoration:none;color:inherit" href="${e.signup}" target="_blank" rel="noopener">Sign up</a>`
+      : `<button class="pill ${going?"on":""}" onclick="toggleRsvp('${e.id}')">${going?"Going ✓":"RSVP"}</button>`}</div>`;
 }
 function Events(){
   const kinds = ["All","Community","Volunteer","Tour"];
@@ -281,13 +381,13 @@ function Events(){
   return `<h1>Events & volunteering</h1>
     <p class="muted" style="margin:0 0 14px">Come see Homeboy in person, or lend a hand.</p>
     <div class="chips">${kinds.map(k=>`<button class="pill ${state.eventFilter===k?"on":""}" onclick="state.eventFilter='${k}';render()">${k}</button>`).join("")}</div>
-    <div class="list" style="margin-top:14px">${list.map(eventRow).join("")}</div>
+    <div class="list" style="margin-top:14px">${list.length ? list.map(eventRow).join("") : emptyNote("No upcoming events in this category.")}</div>
     <h2>Volunteer with us</h2>
     <div class="card">
       <p style="margin-top:0">Tell us how you'd like to help and our team will follow up.</p>
       <button class="btn secondary" onclick="openVolunteer()">I'm interested</button>
     </div>
-    <p class="small muted">Event dates are sample placeholders.</p>`;
+    ${EVENTS.some(e=>e.sample!==false)?'<p class="small muted">Some events are sample placeholders.</p>':""}`;
 }
 
 function Shop(){
@@ -309,13 +409,22 @@ const TOTD_EMBED = "https://www.youtube-nocookie.com/embed/5OuAIed3M6U?list=PLhJ
 // Claude-hosted previews block embedded players, so only embed where it works (GitHub Pages, local testing).
 const CAN_EMBED = /github\.io$/.test(location.hostname) || ["localhost","127.0.0.1"].includes(location.hostname);
 function Thought(){
+  // From Sanity: today's video (or the latest one dated earlier). Otherwise, the full playlist.
+  const vid = THOUGHT ? youTubeId(THOUGHT.videoUrl) : "";
+  const embed = vid ? `https://www.youtube-nocookie.com/embed/${vid}?playsinline=1&rel=0` : TOTD_EMBED;
+  const watch = vid ? `https://www.youtube.com/watch?v=${vid}` : TOTD_PLAYLIST;
+  const quote = THOUGHT && THOUGHT.quote ? `<div class="card" style="margin-top:14px">
+      <p style="margin:0;font-family:'DM Serif Display',serif;font-size:19px;line-height:1.35">“${esc(THOUGHT.quote)}”</p>
+      ${THOUGHT.attribution?`<div class="small muted" style="margin-top:8px">— ${esc(THOUGHT.attribution)}</div>`:""}</div>` : "";
+  const quoteOnly = THOUGHT && !vid && THOUGHT.quote;
   return `<button class="back" onclick="go('home')">${svg(I.back,18,2.5)} Home</button>
-    <h1>Thought of the Day</h1>
+    <h1>${THOUGHT && THOUGHT.title ? esc(THOUGHT.title) : "Thought of the Day"}</h1>
     <p class="muted" style="margin:0 0 16px">A few minutes of reflection to carry with you today.</p>
+    ${quoteOnly ? quote + `<div style="height:14px"></div><a class="btn secondary" href="${TOTD_PLAYLIST}" target="_blank" rel="noopener" style="text-decoration:none">Watch past thoughts on YouTube</a>` : `
     ${CAN_EMBED ? `<div style="border-radius:var(--radius);overflow:hidden;aspect-ratio:16/9;background:#000">
-        <iframe src="${TOTD_EMBED}" title="Thought of the Day playlist" style="width:100%;height:100%;border:0"
+        <iframe src="${embed}" title="Thought of the Day video" style="width:100%;height:100%;border:0"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>` : `
-    <a href="${TOTD_PLAYLIST}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:#fff">
+    <a href="${watch}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:#fff">
       <div style="border-radius:var(--radius);aspect-ratio:16/9;background:linear-gradient(140deg,var(--sage) 0%,#2F5241 100%);position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:18px">
         <div style="position:absolute;right:-30px;top:-30px;width:150px;height:150px;border-radius:50%;background:rgba(255,255,255,.1)"></div>
         <div style="position:absolute;inset:0;display:grid;place-items:center">
@@ -324,9 +433,10 @@ function Thought(){
         <div style="position:relative;font-family:'DM Serif Display',serif;font-size:22px">Today's thought</div>
         <div class="small" style="position:relative;opacity:.9">Watch on YouTube</div>
       </div></a>`}
+    ${quote}
     <div style="height:14px"></div>
-    <a class="btn ${CAN_EMBED?"secondary":""}" href="${TOTD_PLAYLIST}" target="_blank" rel="noopener" style="text-decoration:none">${CAN_EMBED?"Open in YouTube":"Open the full playlist"}</a>
-    ${CAN_EMBED?"":`<p class="small muted" style="text-align:center">Opens in YouTube. On the GitHub Pages version, videos play right here.</p>`}`;
+    <a class="btn ${CAN_EMBED?"secondary":""}" href="${watch}" target="_blank" rel="noopener" style="text-decoration:none">${CAN_EMBED?"Open in YouTube":(vid?"Watch on YouTube":"Open the full playlist")}</a>
+    ${CAN_EMBED?"":`<p class="small muted" style="text-align:center">Opens in YouTube. On the GitHub Pages version, videos play right here.</p>`}`}`;
 }
 
 /* ---------- Actions ---------- */
@@ -404,9 +514,17 @@ function openCart(){
 /* ---------- Render ---------- */
 const SCREENS = {home:Home, give:Give, stories:Stories, events:Events, shop:Shop, thought:Thought};
 function render(){ $("view").innerHTML = SCREENS[state.tab](); renderTabs(); }
-(function init(){
+(async function init(){
   const h = location.hash.slice(1); if(SCREENS[h]) state.tab=h;
-  saveCart(); render();
+  saveCart(); renderTabs();
+  if(cmsProjectId()){
+    $("view").innerHTML = '<p class="muted" style="text-align:center;margin-top:40px">Loading…</p>';
+    await loadCMS();
+    $("protoBanner").textContent = CONTENT_SOURCE==="cms"
+      ? "Prototype · content from Sanity · no real payments"
+      : "Prototype · couldn't reach Sanity, showing sample content";
+  }
+  render();
 })();
 </script>
 </body>

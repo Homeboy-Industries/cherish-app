@@ -1,0 +1,7 @@
+{
+  "name": "cherish-tests",
+  "private": true,
+  "type": "module",
+  "description": "Checks for the Cherish prototype. See CLAUDE.md > Testing.",
+  "dependencies": { "groq-js": "^1.17.0" }
+}
