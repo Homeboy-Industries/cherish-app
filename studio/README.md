@@ -19,6 +19,8 @@ Only **published** content shows in the app. Drafts stay private until someone p
 
 You need Node.js 22.12 or newer (`node -v` to check; install from nodejs.org).
 
+> **Status (Dec 4, 2026):** Steps 1, 2 and 4 are done. The project is **Cherish**, ID `bq10xl34`, in the Homeboy Industries organization. The GitHub Pages origin is added. The project ID is now the default in `index.html` and the Studio config, so `.env` is optional.
+
 ### 1. Create the Sanity project
 1. Go to **sanity.io** and sign up **with a Homeboy staff email**. Store the login in the password manager.
 2. Create a new project named **Cherish** with a dataset named **production**, and keep the dataset **public**. Public means anyone can *read published* content (the same content the app shows). Editing still requires a staff login.
@@ -32,7 +34,6 @@ On sanity.io/manage → your project → **API → CORS origins**, add these (le
 ### 3. Run and publish the Studio
 ```bash
 cd studio
-cp .env.example .env          # then put your Project ID in .env
 npm install
 npm run import-samples        # optional: loads the sample stories, events, banner and thought
 npm run dev                   # try it at http://localhost:3333
